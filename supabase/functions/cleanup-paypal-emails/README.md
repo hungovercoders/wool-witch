@@ -14,10 +14,11 @@ This Supabase Edge Function automatically removes `payer_email` from PayPal paym
 
 ## Security
 
-- **Access Control**: Requires `Authorization` header with service role key
+- **Access Control**: The `Authorization` bearer token must be the service role key. Any other token, including the public anon key or a signed-in user's token, gets `401`
+- **Method**: `POST` only
 - **RLS Bypass**: Uses service_role client to bypass Row Level Security
 - **Audit Trail**: Logs all operations to function logs
-- **No Public Access**: Not exposed as public endpoint
+- **No Browser Access**: Sends no CORS headers; it is for the scheduled job only
 
 ## Deployment
 

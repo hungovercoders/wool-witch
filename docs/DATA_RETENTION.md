@@ -47,6 +47,7 @@ This document outlines the data retention policies for the Woolwitch e-commerce 
 | Card brand | 7 years | Customer service | Archive with order |
 | PayPal transaction IDs | 7 years | Legal obligation | Archive with order |
 | **PayPal payer_email** | **90 days** | **Audit/fraud prevention** | **Delete after 90 days** |
+| Order IP address (audit log) | 30 days | Order rate limiting | Cleared automatically when later orders are placed |
 | PayPal transaction amounts | 7 years | Legal obligation | Archive with order |
 
 **Implementation Status**: ❌ PayPal email NOT automatically deleted  

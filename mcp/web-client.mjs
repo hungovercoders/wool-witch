@@ -18,8 +18,49 @@ dotenv.config({ path: path.join(repoRoot, '.env') });
 
 const app = express();
 app.use(cors({ origin: ['http://localhost:5173', 'http://localhost:3333', 'http://127.0.0.1:5173', 'http://127.0.0.1:3333'] }));
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
 app.use(express.static('public'));
+
+// This server spends the Anthropic API key on every chat request and has no
+// login, so it only listens on this machine unless MCP_HOST says otherwise.
+// If you expose it, put it behind something that authenticates callers.
+const HOST = process.env.MCP_HOST || '127.0.0.1';
+
+// Limits that keep one caller from running up the API bill
+const MAX_MESSAGE_LENGTH = 2000;
+const MAX_HISTORY_MESSAGES = 40;
+const MAX_TOOL_ROUNDS = 5;
+const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
+const RATE_LIMIT_MAX_REQUESTS = 20;
+
+const requestLog = new Map();
+
+function rateLimit(req, res, next) {
+  const now = Date.now();
+  const key = req.ip || req.socket.remoteAddress || 'unknown';
+  const recent = (requestLog.get(key) || []).filter(time => now - time < RATE_LIMIT_WINDOW_MS);
+
+  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
+    requestLog.set(key, recent);
+    return res.status(429).json({
+      type: 'assistant',
+      content: 'Too many messages in a short time. Please wait a few minutes and try again.',
+      toolResults: []
+    });
+  }
+
+  recent.push(now);
+  requestLog.set(key, recent);
+
+  // Forget callers that have gone quiet so the map cannot grow without bound
+  if (requestLog.size > 1000) {
+    for (const [otherKey, times] of requestLog) {
+      if (times.every(time => now - time >= RATE_LIMIT_WINDOW_MS)) requestLog.delete(otherKey);
+    }
+  }
+
+  next();
+}
 
 let mcpClient = null;
 let isConnected = false;
@@ -32,7 +73,7 @@ async function initMCP() {
   const transport = new StdioClientTransport({
     command: 'npx',
     args: ['tsx', 'src/server.ts'],
-    cwd: '/workspaces/wool-witch/mcp',
+    cwd: __dirname,
     env: process.env
   });
 
@@ -75,10 +116,25 @@ async function getMCPToolsForClaude() {
 }
 
 // API endpoints
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', rateLimit, async (req, res) => {
   try {
-    const { message, conversationHistory = [] } = req.body;
-    
+    const { message, conversationHistory = [] } = req.body ?? {};
+
+    if (typeof message !== 'string' || message.trim().length === 0 || message.length > MAX_MESSAGE_LENGTH) {
+      return res.status(400).json({
+        type: 'assistant',
+        content: `Please send a message of up to ${MAX_MESSAGE_LENGTH} characters.`,
+        toolResults: []
+      });
+    }
+    if (!Array.isArray(conversationHistory) || conversationHistory.length > MAX_HISTORY_MESSAGES) {
+      return res.status(400).json({
+        type: 'assistant',
+        content: 'This conversation is too long. Please start a new chat.',
+        toolResults: []
+      });
+    }
+
     if (!isConnected) {
       await initMCP();
     }
@@ -127,7 +183,9 @@ TECHNICAL NOTES:
     let toolResults = [];
 
     // Handle tool calls
-    while (response.stop_reason === 'tool_use') {
+    let toolRounds = 0;
+    while (response.stop_reason === 'tool_use' && toolRounds < MAX_TOOL_ROUNDS) {
+      toolRounds++;
       const toolUse = response.content.find(block => block.type === 'tool_use');
       
       if (!toolUse) break;
@@ -211,7 +269,7 @@ TECHNICAL NOTES:
     console.error('Error:', error);
     res.status(500).json({ 
       type: 'assistant',
-      content: `Sorry, I encountered an error: ${error.message}`,
+      content: 'Sorry, something went wrong. Please try again.',
       toolResults: []
     });
   }
@@ -225,14 +283,18 @@ app.get('/api/tools', async (req, res) => {
     const toolsList = await mcpClient.listTools();
     res.json(toolsList.tools);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('Error listing tools:', error);
+    res.status(500).json({ error: 'Could not list tools' });
   }
 });
 
 const PORT = 3333;
-app.listen(PORT, '0.0.0.0', async () => {
+app.listen(PORT, HOST, async () => {
   console.log(`\n🧶 Woolwitch MCP AI Chat running at:`);
-  console.log(`   http://localhost:${PORT}`);
+  console.log(`   http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  if (HOST !== '127.0.0.1' && HOST !== 'localhost' && HOST !== '::1') {
+    console.warn('⚠️  Listening beyond this machine with no authentication. Anyone who can reach this port can spend the Anthropic API key.');
+  }
   await initMCP();
   initAnthropic();
   console.log(`\nOpen this URL in your browser to start chatting!\n`);
