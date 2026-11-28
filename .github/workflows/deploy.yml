@@ -52,6 +52,8 @@ jobs:
         version: latest
         
     - name: Run Supabase migrations
+      # Only apply migrations to production once the change is on main
+      if: github.event_name != 'pull_request'
       run: |
         # Link to remote project and push migrations
         supabase link --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
