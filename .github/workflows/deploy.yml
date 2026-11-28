@@ -49,16 +49,19 @@ jobs:
     - name: Setup Supabase CLI
       uses: supabase/setup-cli@v1
       with:
-        version: latest
+        # Pinned: 'latest' picked up CLI v3, whose breaking changes stopped deploys
+        version: 3.0.0
         
     - name: Run Supabase migrations
       # Only apply migrations to production once the change is on main.
       # Pull requests and manual runs from other branches skip this step.
       if: github.ref == 'refs/heads/main'
       run: |
-        # Link to remote project and push migrations
+        # Link to remote project and push migrations.
+        # CLI v3 targets the local stack unless --remote is given, and refuses
+        # to change a hosted project without --yes when it cannot prompt.
         supabase link --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
-        supabase db push
+        supabase db push --remote --yes
       env:
         SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
 
@@ -67,8 +70,9 @@ jobs:
       # Main only, like the migrations above.
       if: github.ref == 'refs/heads/main'
       run: |
-        supabase functions deploy paypal-checkout --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
-        supabase functions deploy create-payment-intent --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
+        # --yes: CLI v3 will not change a hosted project without it when it cannot prompt
+        supabase functions deploy paypal-checkout --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}" --yes
+        supabase functions deploy create-payment-intent --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}" --yes
       env:
         SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         

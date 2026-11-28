@@ -76,7 +76,7 @@ Without `PAYPAL_CLIENT_ID` and `PAYPAL_CLIENT_SECRET`, checkout shows "PayPal pa
 The deploy workflow deploys `paypal-checkout` and `create-payment-intent` on every push to `main`. To deploy by hand:
 
 ```bash
-supabase functions deploy paypal-checkout --project-ref your-project-ref
+supabase functions deploy paypal-checkout --project-ref your-project-ref --yes
 ```
 
 ### Local development
