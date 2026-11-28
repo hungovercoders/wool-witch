@@ -11,8 +11,8 @@
 -- 1. The functions now allow a caller only if it is the service role
 --    (JWT role claim) or an authenticated admin.
 -- 2. EXECUTE on all admin functions is revoked from PUBLIC and anon.
--- 3. Future functions in woolwitch_api are no longer granted to anon by
---    default; functions meant for visitors must be granted explicitly.
+-- 3. Functions created from now on are opt-in: neither PUBLIC nor anon gets
+--    EXECUTE by default, so each migration must grant access explicitly.
 
 -- ========================================
 -- HELPER: admin or service role
@@ -182,7 +182,11 @@ BEGIN
 END;
 $$;
 
--- Stop granting new woolwitch_api functions to anonymous visitors automatically.
+-- Make function access opt-in for anything created after this migration.
+-- PostgreSQL grants EXECUTE on every new function to PUBLIC (which includes
+-- anon) unless that default is removed for the creating role; a per-schema
+-- revoke cannot override it. Existing functions keep their current grants.
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA woolwitch_api
   REVOKE EXECUTE ON FUNCTIONS FROM anon;
 
