@@ -140,7 +140,7 @@ task db:reset
 task db:status
 
 # Apply migrations manually
-supabase db push
+supabase db push --remote
 ```
 
 ### Admin User Management
