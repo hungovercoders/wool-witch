@@ -183,30 +183,6 @@ export async function createOrder(orderData: CreateOrderParams): Promise<string>
   return data as string;
 }
 
-export async function createPayment(params: {
-  orderId: string;
-  paymentMethod: string;
-  paymentId: string;
-  amount: number;
-  status?: string;
-  paypalDetails?: any;
-  stripeDetails?: any;
-}): Promise<string> {
-  const { data, error } = await supabase.rpc('create_payment', {
-    p_order_id: params.orderId,
-    p_payment_method: params.paymentMethod,
-    p_payment_id: params.paymentId,
-    p_amount: params.amount,
-    p_status: params.status || 'pending',
-    p_paypal_details: params.paypalDetails || null,
-    p_stripe_details: params.stripeDetails || null
-  });
-
-  if (error) handleApiError(error, 'creating payment');
-
-  return data as string;
-}
-
 export async function updateOrderStatus(
   orderId: string,
   status: Order['status']
