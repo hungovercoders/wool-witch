@@ -73,7 +73,7 @@ STRIPE_SECRET_KEY=sk_live_your_live_secret_key
 
 ### 3. Deploy Supabase Edge Function
 
-The app includes a Supabase Edge Function for secure payment intent creation:
+The app includes a Supabase Edge Function for secure payment intent creation. It never takes an amount from the browser: it is called with the id of an order already stored as `pending`, charges that order's stored total, and its `confirm` action checks with Stripe that the payment succeeded for that order and amount before the order is marked `paid`. Card payment is currently hidden in checkout; `StripeCardPayment.tsx` still needs wiring to this contract before it is re-enabled.
 
 ```bash
 # Deploy the payment intent function

@@ -7,9 +7,8 @@
 
 import React, { useRef, useEffect, useState } from 'react';
 import { getPayPalConfig, isPayPalConfigured, PayPalErrors } from '../lib/paypalConfig';
-import { calculateSubtotal, calculateDeliveryTotal } from '../lib/orderService';
-import type { CartItem, OrderAddress, PayPalDetails } from '../types/database';
-import type { PayPalNamespace, PayPalCaptureResult } from '../vite-env.d.ts';
+import type { CartItem, OrderAddress } from '../types/database';
+import type { PayPalNamespace } from '../vite-env.d.ts';
 
 interface PayPalButtonProps {
   // Order data
@@ -21,7 +20,10 @@ interface PayPalButtonProps {
   };
   
   // Callbacks
-  onSuccess: (paymentData: PayPalPaymentData) => Promise<void>;
+  // Creates our order and its PayPal order on the server; returns the PayPal order id
+  onCreateOrder: () => Promise<string>;
+  // Called once the customer approves; the server captures and verifies the payment
+  onApprove: (paypalOrderId: string) => Promise<void>;
   onError: (error: string) => void;
   onCancel?: () => void;
   
@@ -36,18 +38,11 @@ interface PayPalButtonProps {
   };
 }
 
-interface PayPalPaymentData {
-  orderID: string;
-  payerID: string;
-  paymentID?: string;
-  details: PayPalDetails;
-  captureResult: PayPalCaptureResult;
-}
-
 export const PayPalButton: React.FC<PayPalButtonProps> = ({
   cartItems,
   customerInfo,
-  onSuccess,
+  onCreateOrder,
+  onApprove,
   onError,
   onCancel,
   disabled = false,
@@ -61,10 +56,10 @@ export const PayPalButton: React.FC<PayPalButtonProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [buttonRendered, setButtonRendered] = useState(false);
 
-  // Calculate order totals
-  const subtotal = calculateSubtotal(cartItems);
-  const deliveryTotal = calculateDeliveryTotal(cartItems);
-  const total = subtotal + deliveryTotal;
+  // The PayPal button keeps the callbacks it was rendered with, so read the
+  // latest ones through a ref.
+  const handlersRef = useRef({ onCreateOrder, onApprove });
+  handlersRef.current = { onCreateOrder, onApprove };
 
   useEffect(() => {
     // Check if PayPal is configured
@@ -173,114 +168,30 @@ export const PayPalButton: React.FC<PayPalButtonProps> = ({
 
       console.log('PayPal button style:', buttonStyle);
       console.log('Cart items for PayPal:', cartItems.length, 'items');
-      console.log('Total amount:', total);
 
       const buttonsComponent = paypal.Buttons({
         style: buttonStyle,
       
-        createOrder: async (_data: any, actions: any) => {
+        // The order and its amount are created on the server from the stored
+        // order total; the browser only receives the PayPal order id.
+        createOrder: async () => {
           try {
-            console.log('Creating PayPal order...');
-            // Validate cart items before creating order
             if (cartItems.length === 0) {
               throw new Error('Cart is empty');
             }
-
-            // Validate total amount
-            if (total <= 0) {
-              throw new Error('Invalid order total');
-            }
-
-            // Create PayPal order
-            const orderData = {
-              intent: 'CAPTURE',
-              purchase_units: [{
-                description: `Wool Witch Order - ${cartItems.length} item(s)`,
-                amount: {
-                  currency_code: config.currency,
-                  value: total.toFixed(2),
-                  breakdown: {
-                    item_total: {
-                      currency_code: config.currency,
-                      value: subtotal.toFixed(2)
-                    },
-                    shipping: {
-                      currency_code: config.currency,
-                      value: deliveryTotal.toFixed(2)
-                    }
-                  }
-                },
-                items: cartItems.map(item => ({
-                  name: item.product.name,
-                  description: item.product.description?.substring(0, 127) || 'Handmade crochet item',
-                  unit_amount: {
-                    currency_code: config.currency,
-                    value: item.product.price.toFixed(2)
-                  },
-                  quantity: item.quantity.toString(),
-                  category: 'PHYSICAL_GOODS'
-                })),
-                shipping: {
-                  address: {
-                    name: { full_name: customerInfo.fullName },
-                    address_line_1: customerInfo.address.address,
-                    admin_area_2: customerInfo.address.city,
-                    postal_code: customerInfo.address.postcode,
-                    country_code: 'GB'
-                  }
-                }
-              }],
-              application_context: {
-                brand_name: 'Wool Witch',
-                landing_page: 'BILLING',
-                shipping_preference: 'SET_PROVIDED_ADDRESS',
-                user_action: 'PAY_NOW'
-              }
-            };
-            
-            console.log('PayPal order data:', orderData);
-            const orderId = await actions.order.create(orderData);
-            console.log('PayPal order created:', orderId);
-            return orderId;
+            return await handlersRef.current.onCreateOrder();
           } catch (error) {
-            console.error('PayPal order creation error:', error);
             const errorMessage = error instanceof Error ? error.message : 'Failed to create PayPal order';
             onError(errorMessage);
             throw error;
           }
-        },        onApprove: async (data: any, actions: any) => {
+        },
+
+        // The server captures the payment and confirms it before the order is marked paid
+        onApprove: async (data: any) => {
           try {
-            console.log('PayPal payment approved:', data);
-            // Capture the payment
-            const captureResult = await actions.order.capture();
-            console.log('PayPal payment captured:', captureResult);
-            
-            // Extract payment details
-            const paymentDetails: PayPalDetails = {
-              paypal_order_id: data.orderID,
-              payer_id: data.payerID,
-              payer_email: captureResult.payer?.email_address,
-              transaction_id: captureResult.id,
-              capture_id: captureResult.purchase_units?.[0]?.payments?.captures?.[0]?.id,
-              gross_amount: total,
-              fee_amount: 0, // PayPal doesn't provide fee info in capture
-              net_amount: total
-            };
-
-            // Prepare success data
-            const paymentData: PayPalPaymentData = {
-              orderID: data.orderID,
-              payerID: data.payerID,
-              paymentID: captureResult.id,
-              details: paymentDetails,
-              captureResult
-            };
-
-            // Call success handler
-            await onSuccess(paymentData);
-            
+            await handlersRef.current.onApprove(data.orderID);
           } catch (error) {
-            console.error('PayPal payment processing error:', error);
             const errorMessage = error instanceof Error ? error.message : 'Payment processing failed';
             onError(errorMessage);
           }
@@ -366,4 +277,3 @@ export const PayPalButton: React.FC<PayPalButtonProps> = ({
 };
 
 export default PayPalButton;
-export type { PayPalPaymentData };

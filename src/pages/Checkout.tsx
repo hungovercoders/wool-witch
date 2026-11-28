@@ -1,12 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useCart } from '../contexts/CartContext';
 import { useAuth } from '../contexts/AuthContext';
 import PaymentMethodSelector, { PaymentMethod } from '../components/PaymentMethodSelector';
-import PayPalButton, { PayPalPaymentData } from '../components/PayPalButton';
+import PayPalButton from '../components/PayPalButton';
 // StripeCardPayment not needed since card payment is hidden
 // import StripeCardPayment from '../components/StripeCardPayment';
-import { createOrder, validateOrderData, getEffectivePrice } from '../lib/orderService';
+import { createPendingOrder, validateOrderData, getEffectivePrice } from '../lib/orderService';
+import { createPayPalOrder, capturePayPalOrder } from '../lib/paymentService';
 import type { OrderAddress, CreateOrderData } from '../types/database';
 // StripeDetails not needed since card payment is hidden
 // import type { StripeDetails } from '../types/database';
@@ -45,7 +46,7 @@ export function Checkout({ onNavigate }: CheckoutProps) {
   const { items, subtotal, deliveryTotal, total, clearCart, cleanupCart } = useCart();
   const { user } = useAuth();
   const [isCompleted, setIsCompleted] = useState(false);
-  const [completedOrderData, setCompletedOrderData] = useState<{ total: number; email: string; paymentMethod: PaymentMethod } | null>(null);
+  const [completedOrderData, setCompletedOrderData] = useState<{ total: number; email: string; paymentMethod: PaymentMethod; paymentPending?: boolean } | null>(null);
   const [formData, setFormData] = useState<OrderDetails>({
     email: '',
     fullName: '',
@@ -84,43 +85,64 @@ export function Checkout({ onNavigate }: CheckoutProps) {
     postcode: formData.postcode
   });
 
-  // Common payment success handler
-  const handlePaymentSuccess = async (
-    paymentMethod: 'card' | 'paypal',
-    paymentId: string,
-    paymentDetails?: any
-  ) => {
+  // The pending order created for the current cart and details, reused if the
+  // customer closes the PayPal window and tries again.
+  const pendingOrderRef = useRef<{ key: string; orderId: string } | null>(null);
+
+  // Step 1 (PayPal button clicked): store the order as 'pending', then have the
+  // server create a PayPal order for the total the database calculated.
+  const handlePayPalCreateOrder = async (): Promise<string> => {
+    setPaymentState(prev => ({ ...prev, error: null }));
+
+    const orderData: CreateOrderData = {
+      email: formData.email,
+      fullName: formData.fullName,
+      address: getOrderAddress(),
+      cartItems: items.map(item => ({ product: item.product, quantity: item.quantity })),
+      paymentMethod: 'paypal'
+    };
+
+    const validationErrors = validateOrderData(orderData);
+    if (validationErrors.length > 0) {
+      throw new Error(validationErrors.join(', '));
+    }
+
+    const key = JSON.stringify([
+      formData,
+      items.map(item => [item.product.id, item.quantity])
+    ]);
+
+    let orderId = pendingOrderRef.current?.key === key ? pendingOrderRef.current.orderId : null;
+    if (!orderId) {
+      orderId = await createPendingOrder(orderData);
+      pendingOrderRef.current = { key, orderId };
+    }
+
+    return createPayPalOrder(orderId);
+  };
+
+  // Step 2 (customer approved in PayPal): the server captures the payment,
+  // checks it against the order and marks the order paid.
+  const handlePayPalApprove = async (paypalOrderId: string) => {
+    const orderId = pendingOrderRef.current?.orderId;
+    if (!orderId) {
+      throw new Error('Your order could not be found. Please start checkout again.');
+    }
+
     try {
       setPaymentState(prev => ({ ...prev, isProcessing: true, error: null }));
-      
-      const orderData: CreateOrderData = {
-        email: formData.email,
-        fullName: formData.fullName,
-        address: getOrderAddress(),
-        cartItems: items.map(item => ({ product: item.product, quantity: item.quantity })),
-        paymentMethod,
-        paymentId,
-        ...(paymentMethod === 'paypal' ? { paypalDetails: paymentDetails } : { stripeDetails: paymentDetails })
-      };
 
-      // Validate order data
-      const validationErrors = validateOrderData(orderData);
-      if (validationErrors.length > 0) {
-        throw new Error(validationErrors.join(', '));
-      }
+      const outcome = await capturePayPalOrder(orderId, paypalOrderId);
 
-      // Create order in database
-      await createOrder(orderData);
-      
-      // Clear cart and show success
+      pendingOrderRef.current = null;
       clearCart();
-      setCompletedOrderData({ 
-        total, 
-        email: formData.email, 
-        paymentMethod 
+      setCompletedOrderData({
+        total,
+        email: formData.email,
+        paymentMethod: 'paypal',
+        paymentPending: outcome !== 'paid'
       });
       setIsCompleted(true);
-      
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Payment processing failed';
       setPaymentState(prev => ({ ...prev, error: errorMessage }));
@@ -144,11 +166,6 @@ export function Checkout({ onNavigate }: CheckoutProps) {
     await handlePaymentSuccess('card', paymentData.paymentIntentId, stripeDetails);
   };
   */
-
-  // PayPal payment success handler
-  const handlePayPalSuccess = async (paymentData: PayPalPaymentData) => {
-    await handlePaymentSuccess('paypal', paymentData.paymentID, paymentData.details);
-  };
 
   // Common payment error handler
   const handlePaymentError = (error: string) => {
@@ -211,6 +228,11 @@ export function Checkout({ onNavigate }: CheckoutProps) {
                   {completedOrderData?.paymentMethod === 'paypal' ? 'PayPal' : 'Card'}
                 </span>
               </div>
+              {completedOrderData?.paymentPending && (
+                <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 rounded p-3 mb-4">
+                  PayPal is still reviewing this payment. We'll dispatch your order once it clears.
+                </p>
+              )}
               <p className="text-sm text-gray-600 mb-4">Confirmation email sent to</p>
               <p className="font-medium text-gray-900">{completedOrderData?.email || formData.email}</p>
             </div>
@@ -400,7 +422,8 @@ export function Checkout({ onNavigate }: CheckoutProps) {
                           fullName: formData.fullName,
                           address: getOrderAddress()
                         }}
-                        onSuccess={handlePayPalSuccess}
+                        onCreateOrder={handlePayPalCreateOrder}
+                        onApprove={handlePayPalApprove}
                         onError={handlePayPalError}
                         disabled={paymentState.isProcessing}
                         className="mt-4"

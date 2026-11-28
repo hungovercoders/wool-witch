@@ -6,24 +6,19 @@
 
 import {
   createOrder as apiCreateOrder,
-  createPayment as apiCreatePayment,
   updateOrderStatus as apiUpdateOrderStatus,
   getUserOrders as apiGetUserOrders,
   getAllOrders as apiGetAllOrders,
   getOrderById as apiGetOrderById,
-  getOrderItems as apiGetOrderItems,
-  CreateOrderParams
+  getOrderItems as apiGetOrderItems
 } from './apiService';
 import { validateCartProducts, logCartValidation } from './cartDebug';
 import type { 
   Order, 
-  Payment, 
   CreateOrderData, 
   OrderSummary, 
   CartItem,
   OrderAddress,
-  PayPalDetails,
-  StripeDetails,
   CustomPropertiesConfig,
   CustomPropertyDropdown
 } from '../types/database';
@@ -171,20 +166,26 @@ export function validateCartTotals(
 // ORDER CREATION SERVICES
 // ========================================
 
-export async function createOrder(orderData: CreateOrderData): Promise<Order> {
-  const { cartItems, paymentMethod, paymentId, paypalDetails, stripeDetails, ...customerInfo } = orderData;
+/**
+ * Create the order as 'pending' and return its id.
+ *
+ * Payment happens afterwards, against this stored order: the payment Edge
+ * Functions charge the total the database calculated and mark the order paid
+ * once the provider confirms it. Nothing here records a payment.
+ */
+export async function createPendingOrder(orderData: CreateOrderData): Promise<string> {
+  const { cartItems, paymentMethod, ...customerInfo } = orderData;
 
   // Validate cart products before proceeding
   await logCartValidation(cartItems);
   const validation = await validateCartProducts(cartItems);
-  
+
   if (!validation.valid) {
     // Log validation errors in development only
     if (isDevRuntime()) {
       console.error('Invalid cart items detected:', validation.errors);
     }
-    
-    // Instead of throwing an error, suggest automatic cleanup
+
     throw new Error(
       'Some products in your cart are no longer available and need to be removed. ' +
       'Please clear your cart and re-add the items, or refresh the page to automatically clean up invalid items.'
@@ -196,7 +197,6 @@ export async function createOrder(orderData: CreateOrderData): Promise<Order> {
   const total = subtotal + deliveryTotal;
 
   try {
-    // Build order items array for API call
     const orderItems = cartItems.map(item => ({
       product_id: item.product.id,
       product_name: item.product.name,
@@ -205,8 +205,7 @@ export async function createOrder(orderData: CreateOrderData): Promise<Order> {
       delivery_charge: item.product.delivery_charge || 0
     }));
 
-    // Use API layer to create order
-    const orderId = await apiCreateOrder({
+    return await apiCreateOrder({
       email: customerInfo.email,
       fullName: customerInfo.fullName,
       address: customerInfo.address,
@@ -216,28 +215,6 @@ export async function createOrder(orderData: CreateOrderData): Promise<Order> {
       paymentMethod,
       orderItems
     });
-
-    // If payment ID is provided, create payment record
-    if (paymentId) {
-      await apiCreatePayment({
-        orderId,
-        paymentMethod,
-        paymentId,
-        amount: total,
-        status: paymentMethod === 'paypal' ? 'completed' : (paymentMethod === 'card' ? 'completed' : 'pending'),
-        paypalDetails,
-        stripeDetails
-      });
-    }
-
-    // Fetch the created order to return
-    const order = await apiGetOrderById(orderId);
-    if (!order) {
-      throw new Error('Failed to retrieve created order');
-    }
-
-    return order;
-
   } catch (error) {
     // Log error details only in development
     if (isDevRuntime()) {
@@ -268,30 +245,6 @@ export async function updateOrderStatus(orderId: string, status: Order['status']
     await apiUpdateOrderStatus(orderId, status);
   } catch (error) {
     throw new Error(`Failed to update order status: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-export async function createPaymentRecord(
-  orderId: string, 
-  paymentMethod: 'card' | 'paypal',
-  paymentId: string,
-  amount: number,
-  status: Payment['status'] = 'completed',
-  paypalDetails?: PayPalDetails,
-  stripeDetails?: StripeDetails
-): Promise<void> {
-  try {
-    await apiCreatePayment({
-      orderId,
-      paymentMethod,
-      paymentId,
-      amount,
-      status,
-      paypalDetails,
-      stripeDetails
-    });
-  } catch (error) {
-    throw new Error(`Failed to create payment record: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
