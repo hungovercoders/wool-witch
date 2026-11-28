@@ -52,6 +52,9 @@ jobs:
         version: latest
         
     - name: Run Supabase migrations
+      # Only apply migrations to production once the change is on main.
+      # Pull requests and manual runs from other branches skip this step.
+      if: github.ref == 'refs/heads/main'
       run: |
         # Link to remote project and push migrations
         supabase link --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
