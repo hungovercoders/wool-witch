@@ -24,7 +24,8 @@ PayPal integration provides secure, real payment processing:
 - **Sandbox Testing**: Full PayPal sandbox integration for development
 - **Production Ready**: Live PayPal payments for customer orders
 - **Currency**: GBP (British Pounds)
-- **Transaction Flow**: PayPal window → payment approval → order creation
+- **Transaction Flow**: order stored as `pending` → server creates the PayPal order for the stored total → customer approves in the PayPal window → server captures and verifies the payment → order marked `paid`
+- **Server-verified**: the browser never sets the amount or the payment status. See [Server-Side Payment Verification](#server-side-payment-verification)
 
 ## Environment Configuration
 
@@ -42,6 +43,56 @@ VITE_APP_ENV=development
 VITE_PAYPAL_CLIENT_ID_PRODUCTION=your_live_production_client_id
 VITE_APP_ENV=production
 ```
+
+## Server-Side Payment Verification
+
+Payments are created, captured and checked by the `paypal-checkout` Supabase Edge Function (`supabase/functions/paypal-checkout`), not by the browser:
+
+1. **Customer clicks the PayPal button.** The site stores the order as `pending`; the database works out the total from its own product prices.
+2. **`paypal-checkout` `create`.** The function reads that total and creates the PayPal order for exactly that amount, tagged with our order id.
+3. **Customer approves in PayPal.**
+4. **`paypal-checkout` `capture`.** The function checks the PayPal order belongs to our order and matches its total, captures the payment with PayPal, and records it with `woolwitch_api.record_verified_payment`. Only then does the order become `paid`.
+
+An order that stays `pending` has not been paid: the customer abandoned checkout, or PayPal is still reviewing the payment (the payment row is then `pending` too). There is no PayPal webhook yet, so a payment PayPal clears later must be marked paid by an admin.
+
+### Required secrets (Supabase Edge Functions)
+
+```bash
+# Same PayPal app as the site's VITE_PAYPAL_CLIENT_ID_* value
+supabase secrets set PAYPAL_CLIENT_ID=your_client_id --project-ref your-project-ref
+supabase secrets set PAYPAL_CLIENT_SECRET=your_client_secret --project-ref your-project-ref
+
+# Optional
+supabase secrets set PAYPAL_ENV=sandbox                      # default is live
+supabase secrets set ALLOWED_ORIGINS=https://your-site.example  # restrict browser callers
+```
+
+The client secret must never be given a `VITE_` name or committed: it stays in Supabase secrets.
+
+Without `PAYPAL_CLIENT_ID` and `PAYPAL_CLIENT_SECRET`, checkout shows "PayPal payments are not available right now" and nobody is charged.
+
+### Deployment
+
+The deploy workflow deploys `paypal-checkout` and `create-payment-intent` on every push to `main`. To deploy by hand:
+
+```bash
+supabase functions deploy paypal-checkout --project-ref your-project-ref --yes
+```
+
+### Local development
+
+```bash
+# supabase/functions/.env
+PAYPAL_CLIENT_ID=your_sandbox_client_id
+PAYPAL_CLIENT_SECRET=your_sandbox_client_secret
+PAYPAL_ENV=sandbox
+```
+
+```bash
+supabase functions serve --env-file supabase/functions/.env
+```
+
+The logic is unit tested in `tests/paypalCheckout.spec.ts`.
 
 ## PayPal Setup
 
@@ -162,8 +213,8 @@ npm run typecheck # TypeScript validation only
 2. PayPal popup window opens
 3. Login with sandbox credentials (`buyer@example.com` / `test123456`)
 4. Review and approve payment in PayPal
-5. Return to Wool Witch for order confirmation
-6. Order created with PayPal transaction details
+5. Return to Wool Witch; the server captures and verifies the payment
+6. Order marked `paid` with PayPal transaction details
 
 ### 5. Order Confirmation
 - Order confirmation displayed
